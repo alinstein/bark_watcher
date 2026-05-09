@@ -1,0 +1,73 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+*.manifest
+*.spec
+
+# Virtual environments
+venv/
+.venv/
+ENV/
+env/
+.uv/
+.hf_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment
+.env
+!.env.example
+camera.env
+!camera.env.example
+
+# Private architecture / interview prep notes
+docs/ARCHITECTURE.md
+
+# Storage
+storage/
+*.mp4
+*.webm
+*.jpg
+*.jpeg
+*.png
+!app/static/
+
+# Database
+*.db
+*.sqlite
+
+# Logs
+*.log
+logs/
+
+# Node.js / Next.js
+node_modules/
+web/node_modules/
+web/.next/
+web/out/
+.next/
+
+# Docker volumes
+postgres_data/
+mqtt_data/
+
+# Misc
+.DS_Store
+Thumbs.db
+*.bak
+
+# User-provided comfort sounds (track only the README)
+sounds/*
+!sounds/README.md

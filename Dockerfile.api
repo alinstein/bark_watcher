@@ -1,0 +1,35 @@
+# ── Builder stage ─────────────────────────────────────────────────────────────
+FROM python:3.11-slim AS builder
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir uv
+
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --no-dev --frozen --no-install-project
+
+COPY app/ ./app/
+RUN uv sync --no-dev --frozen
+
+
+# ── Runtime stage ─────────────────────────────────────────────────────────────
+FROM python:3.11-slim AS runtime
+
+WORKDIR /app
+
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/app /app/app
+COPY config.yaml* ./
+
+ENV PATH="/app/.venv/bin:${PATH}"
+ENV PYTHONPATH=/app
+ENV PYTHONUNBUFFERED=1
+ENV API_HOST=0.0.0.0
+ENV API_PORT=8080
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/v1/health/live', timeout=3)" || exit 1
+
+CMD ["python", "-m", "app.api.serve"]

@@ -1,0 +1,72 @@
+mqtt:
+  host: mqtt
+  port: 1883
+  user: "{FRIGATE_MQTT_USER}"
+  password: "{FRIGATE_MQTT_PASSWORD}"
+
+cameras:
+  puppy_cam:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://alinsteinjose:{FRIGATE_CAMERA_PASSWORD}@192.168.8.213:554/stream1
+          roles:
+            - detect
+            - record
+            - audio
+    audio:
+      enabled: true
+      min_volume: 500 # Adjust if it is missing quiet noises or triggering on static
+      listen:
+        - bark
+        - whimper_(dog)
+        - growling
+        - howl
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+    objects:
+      track:
+        - dog
+    record:
+      enabled: true
+      retain:
+        days: 2
+        mode: all
+    snapshots:
+      enabled: true
+      timestamp: true
+      bounding_box: true
+      retain:
+        default: 10
+
+# Hardware acceleration for decoding (NVIDIA)
+ffmpeg:
+  hwaccel_args: preset-nvidia-h264
+  retry_interval: 10
+
+# ONNX detector with CUDA execution provider (NVIDIA GPU).
+detectors:
+  onnx_0:
+    type: onnx
+    device: "GPU-0"
+
+model:
+  path: /models/yolov9-t-320.onnx
+  model_type: yolo-generic
+  width: 320 # This must match the IMG_SIZE=320 from your build script
+  height: 320 # This must match the IMG_SIZE=320 from your build script
+  input_tensor: nchw
+  input_pixel_format: rgb
+  input_dtype: float # YOLOv9 ONNX expects normalized float32, not uint8
+
+# Logging
+logger:
+  default: info
+  logs:
+    frigate.event: debug
+detect:
+  enabled: true
+version: 0.16-0

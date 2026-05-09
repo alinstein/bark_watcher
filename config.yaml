@@ -1,0 +1,124 @@
+# BarkWatcher Configuration
+
+# LLM Provider: local, gemini, or claude
+# Override per-environment with the LLM_PROVIDER env var.
+llm_provider: ${LLM_PROVIDER:-gemini}
+
+providers:
+  local:
+    type: vllm
+    base_url: ${VLLM_BASE_URL:-http://localhost:8000/v1}
+    model: ${VLLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct-AWQ}
+
+  gemini:
+    type: google
+    model: gemini-2.5-flash
+
+  claude:
+    type: anthropic
+    model: claude-sonnet-4-20250514
+
+# Vision-Language Model (VLM) used to analyze Frigate snapshots.
+# `{label}` in the prompt is substituted with the detected object label (e.g. "dog").
+vlm:
+  max_tokens: 200
+  # Number of concurrent VLM analysis workers. VLM calls take 5-15s each;
+  # this thread pool prevents them from blocking the MQTT network loop.
+  # Bound by vLLM's `--max-num-seqs`. For a single-camera setup, 2 is plenty.
+  workers: 4
+  prompt_template: |
+    Describe this image of a {label} captured by a security camera.
+    What is the {label} doing? Is there any concerning behavior?
+
+# Embedding model for RAG
+embedding:
+  provider: local
+  model: sentence-transformers/all-MiniLM-L6-v2
+
+# Database
+database:
+  url: ${DATABASE_URL:-postgresql://barkwatcher:changeme@localhost:5432/barkwatcher}
+
+# Frigate NVR
+frigate:
+  url: ${FRIGATE_URL:-http://localhost:5000}
+  mqtt:
+    host: ${FRIGATE_MQTT_HOST:-localhost}
+    port: ${FRIGATE_MQTT_PORT:-1883}
+    topic: frigate/events
+
+# Alerts
+alerts:
+  enabled: true
+  behaviors:
+    - name: potty_posture
+      priority: critical
+      message: "Take puppy out NOW!"
+    - name: whining
+      priority: warning
+      duration_threshold: 300  # 5 minutes
+      message: "Puppy has been whining for a while"
+    - name: barking
+      priority: info
+      message: "Puppy is barking"
+
+# Audio pipeline
+audio:
+  # dBFS threshold for Option C hybrid detection. Frigate publishes continuous
+  # dBFS metrics every ~1s while audio is enabled. When the level exceeds this
+  # threshold AND there is a recent ON-state label (bark/whine/howl), one audio
+  # event is fed to BehaviorTracker — giving it the per-cycle counts it needs.
+  # Typical values: quiet room ≈ -60 dBFS, bark nearby ≈ -20 to -30 dBFS.
+  dbfs_threshold: -35
+  mqtt:
+    events_topic: barkwatcher/audio/events
+    qos: 1
+
+# Sustained-behavior rules. The behavior tracker fires a "sustained" alert
+# when min_count detections of an event_type accumulate within window_seconds.
+# cooldown_seconds prevents re-firing for the same behavior in quick succession.
+sustained_rules:
+  - event_type: bark
+    window_seconds: 300
+    min_count: 6
+    cooldown_seconds: 300
+    priority: warning
+  - event_type: whine
+    window_seconds: 300
+    min_count: 6
+    cooldown_seconds: 300
+    priority: warning
+  - event_type: howl
+    window_seconds: 300
+    min_count: 4
+    cooldown_seconds: 300
+    priority: warning
+
+# Calming agent — plays comfort sounds when sustained bark/whine is detected,
+# escalates to Telegram if the puppy isn't calm after max_session_seconds.
+calming_agent:
+  enabled: true
+  sounds_dir: sounds
+  sound_filenames:
+    - owner_voice_1.wav
+    - owner_voice_2.wav
+    - owner_voice_3.wav
+  play_interval_seconds: 60
+  min_session_seconds: 20
+  calm_threshold_seconds: 30
+  max_session_seconds: 300
+  cooldown_seconds: 600
+  tick_seconds: 10
+  trigger_topic: barkwatcher/calming/trigger
+  telegram:
+    enabled: true
+
+# Dashboard
+dashboard:
+  title: "🐕 BarkWatcher"
+  refresh_interval: 5  # seconds
+
+# Daily summary
+summary:
+  enabled: true
+  time: "20:00"  # 8 PM

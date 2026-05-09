@@ -1,0 +1,31 @@
+# ── Builder stage ─────────────────────────────────────────────────────────────
+FROM python:3.11-slim AS builder
+
+WORKDIR /app
+
+# uv is only needed for the build, not at runtime.
+RUN pip install --no-cache-dir uv
+
+# Install deps into /app/.venv. Cached as long as pyproject.toml + uv.lock are unchanged.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --no-dev --frozen --no-install-project
+
+# Copy app source and install the project itself into the venv.
+COPY app/ ./app/
+RUN uv sync --no-dev --frozen
+
+
+# ── Runtime stage ─────────────────────────────────────────────────────────────
+FROM python:3.11-slim AS runtime
+
+WORKDIR /app
+
+# Copy the venv and app from the builder. No uv, no pip caches, no build tools.
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/app /app/app
+
+ENV PATH="/app/.venv/bin:${PATH}"
+ENV PYTHONPATH=/app
+ENV PYTHONUNBUFFERED=1
+
+CMD ["python", "app/services/mqtt_listener.py"]

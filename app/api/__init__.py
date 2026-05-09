@@ -1,0 +1,1 @@
+"""BarkWatcher FastAPI service."""

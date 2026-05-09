@@ -1,0 +1,19 @@
+# Pre-commit hooks for BarkWatcher.
+# Install once per clone:  uv run pre-commit install
+# Run on all files manually:  uv run pre-commit run --all-files
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.0
+    hooks:
+      - id: ruff           # lint (with --fix for auto-fixable issues)
+        args: [--fix]
+      - id: ruff-format    # formatter
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: [--maxkb=500]

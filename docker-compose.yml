@@ -1,0 +1,270 @@
+services:
+  # PostgreSQL with pgvector for RAG
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: barkwatcher-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-barkwatcher}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-barkwatcher}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "127.0.0.1:5432:5432"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-barkwatcher}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MQTT Broker for Frigate events
+  mqtt:
+    image: eclipse-mosquitto:2
+    container_name: barkwatcher-mqtt
+    user: root
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-barkwatcher}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-changeme}
+    entrypoint: >
+      /bin/sh -c "
+      rm -f /mosquitto/data/passwd &&
+      mosquitto_passwd -b -c /mosquitto/data/passwd
+      $${MQTT_USERNAME:-barkwatcher} $${MQTT_PASSWORD:-changeme} &&
+      chown mosquitto:mosquitto /mosquitto/data/passwd &&
+      chmod 0700 /mosquitto/data/passwd &&
+      exec mosquitto -c /mosquitto/config/mosquitto.conf
+      "
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mqtt_data:/mosquitto/data
+    ports:
+      - "127.0.0.1:1883:1883"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -u $${MQTT_USERNAME:-barkwatcher} -P $${MQTT_PASSWORD:-changeme} -t '$$SYS/#' -C 1 -W 3"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Frigate NVR
+  frigate:
+    build:
+      context: .
+      dockerfile: Dockerfile.frigate
+      args:
+        MODEL_SIZE: "t"
+        IMG_SIZE: "320"
+    container_name: barkwatcher-frigate
+    privileged: true
+    shm_size: "256mb"
+    env_file: ./camera.env
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./docker/frigate.yml:/config/config.yml
+      - ./storage/frigate:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+    ports:
+      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:8555:8555/tcp" # WebRTC
+      - "8555:8555/udp"
+    environment:
+      FRIGATE_MQTT_HOST: mqtt
+      FRIGATE_MQTT_USER: ${MQTT_USERNAME:-barkwatcher}
+      FRIGATE_MQTT_PASSWORD: ${MQTT_PASSWORD:-changeme}
+      FRIGATE_CAMERA_PASSWORD: ${CAMERA_PASSWORD}
+    depends_on:
+      mqtt:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:5000/api/version || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # Local LLM serving with vLLM
+  vllm:
+    image: vllm/vllm-openai:v0.15.1
+    container_name: barkwatcher-vllm
+    command: >
+      Qwen/Qwen2.5-VL-7B-Instruct-AWQ
+      --max-model-len 8192
+      --gpu-memory-utilization 0.8
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    environment:
+      LD_LIBRARY_PATH: /lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s  # vLLM needs time to load the model into VRAM
+
+  # MQTT Event Listener - Frigate → PostgreSQL pipeline
+  mqtt-listener:
+    build:
+      context: .
+      dockerfile: Dockerfile.listener
+    container_name: barkwatcher-mqtt-listener
+    environment:
+      MQTT_HOST: mqtt
+      MQTT_PORT: 1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-barkwatcher}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-changeme}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-barkwatcher}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-barkwatcher}
+      COMFORT_MQTT_HOST: mqtt
+      COMFORT_MQTT_PORT: 1883
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+      frigate:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # FastAPI service - REST + WebSocket API for the new web frontend
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: barkwatcher-api
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: 8080
+      BARKWATCHER_API_TOKEN: ${BARKWATCHER_API_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-barkwatcher}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-barkwatcher}
+      FRIGATE_URL: http://frigate:5000
+      FRIGATE_MQTT_HOST: mqtt
+      FRIGATE_MQTT_PORT: 1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-barkwatcher}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-changeme}
+      VLLM_BASE_URL: http://vllm:8000/v1
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
+      LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
+      LANGCHAIN_PROJECT: ${LANGCHAIN_PROJECT:-BarkWatcher}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Next.js web frontend
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://api:8080}
+    container_name: barkwatcher-web
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://api:8080}
+      NODE_ENV: production
+      HOSTNAME: "0.0.0.0"
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Calming agent — on sustained bark/whine, plays comfort sounds and escalates
+  # to Telegram if the puppy isn't calm after max_session_seconds.
+  calming-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.listener
+    container_name: barkwatcher-calming-agent
+    command: ["python", "-m", "app.services.calming_agent"]
+    environment:
+      MQTT_HOST: mqtt
+      MQTT_PORT: 1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-barkwatcher}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-changeme}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-barkwatcher}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-barkwatcher}
+      COMFORT_MQTT_HOST: mqtt
+      COMFORT_MQTT_PORT: 1883
+      COMFORT_COOLDOWN: "30"
+      NOTIFY_BACKEND: telegram
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Nightly daily summary generator (runs at 20:00 via ofelia)
+  ofelia:
+    image: mcuadros/ofelia:latest
+    container_name: barkwatcher-ofelia
+    command: daemon --docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    labels:
+      ofelia.job-exec.daily-summary.schedule: "0 0 20 * * *"
+      ofelia.job-exec.daily-summary.container: "barkwatcher-mqtt-listener"
+      ofelia.job-exec.daily-summary.command: "python app/daily_summary.py"
+
+volumes:
+  postgres_data:
+  mqtt_data:

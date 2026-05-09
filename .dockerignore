@@ -1,0 +1,15 @@
+.git
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.log
+node_modules
+web/node_modules
+web/.next
+storage
+sounds
+.env
+camera.env
+.pytest_cache
+.ruff_cache
